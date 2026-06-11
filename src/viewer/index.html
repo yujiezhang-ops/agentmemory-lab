@@ -3322,7 +3322,7 @@
 
     var state = {
       activeTab: 'dashboard',
-      dashboard: { loaded: false, health: null, sessions: [], memories: [], graphStats: null, recentAudit: [], lessons: [], crystals: [], delivery: null },
+      dashboard: { loaded: false, health: null, sessions: [], memories: [], graphStats: null, recentAudit: [], lessons: [], crystals: [], delivery: null, stale: false },
       dashboardRefresh: { enabled: true, intervalMs: 30000 },
       graph: { loaded: false, nodes: [], edges: [], stats: null, filters: {}, selectedNode: null },
       memories: { loaded: false, items: [], reviewItems: [], search: '', typeFilter: '', sourceFilter: '' },
@@ -4296,6 +4296,7 @@
     async function settledData(label, fallback, loader) {
       try {
         var data = await loader();
+        if (data == null) return { label: label, data: fallback, failed: true };
         return { label: label, data: data, failed: false };
       } catch (err) {
         console.warn('[viewer] ' + label + ' failed:', err);
@@ -4426,6 +4427,7 @@
         state.dashboard.relations = (results[7] && results[7].relations) || [];
         state.dashboard.delivery = results[9] || null;
         state.dashboard.loaded = true;
+        state.dashboard.stale = false;
         renderDashboard();
       } catch (err) {
         // Without this catch, any uncaught error in the await Promise.all
@@ -4526,24 +4528,24 @@
       return html;
     }
     function renderRuntimeRestartCard(runtime) {
-      if (runtime && !runtime.workerOlderThanDist) return '';
-      var stale = !!(runtime && runtime.workerOlderThanDist);
-      var detail = stale
-        ? 'build 后未重启 worker。当前浏览器命中的 worker 早于最新 dist，请重启本地服务。'
-        : '当前 API 没有运行态信息，可能仍是旧 worker，请重启本地服务。';
+      var pending = !!(runtime && (runtime.updatePendingRestart || runtime.updateAvailable || runtime.workerOlderThanDist));
+      if (runtime && !pending) return '';
+      var detail = pending
+        ? '检测到后台构建更新。当前页面不会被强制刷新，下一次打开或手动刷新后应用。'
+        : '当前 API 没有运行态信息，可能仍是旧 worker。下一次打开或手动刷新后会重新检测。';
       var meta = '';
       if (runtime) {
         if (runtime.workerStartedAt) meta += '<span class="badge badge-muted">started ' + esc(shortDateTime(runtime.workerStartedAt)) + '</span>';
         if (runtime.latestDistMtime) meta += '<span class="badge badge-muted">dist ' + esc(shortDateTime(runtime.latestDistMtime)) + '</span>';
         if (runtime.gitCommit) meta += '<span class="badge badge-muted">' + esc(runtime.gitCommit) + '</span>';
       }
-      var html = '<div class="card" style="margin-bottom:16px;border-color:var(--accent);border-left:3px solid var(--accent);">';
+      var html = '<div class="card" style="margin-bottom:16px;border-color:var(--border);border-left:3px solid var(--yellow);">';
       html += '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">';
-      html += '<div><div class="card-title" style="margin-bottom:4px;color:var(--accent);">工作台需要重启</div><div style="font-size:13px;color:var(--ink-secondary);line-height:1.55;">' + esc(detail) + '</div></div>';
-      html += '<span class="badge badge-muted">' + (stale ? 'stale worker' : 'old worker') + '</span>';
+      html += '<div><div class="card-title" style="margin-bottom:4px;">更新待应用</div><div style="font-size:13px;color:var(--ink-secondary);line-height:1.55;">' + esc(detail) + '</div></div>';
+      html += '<span class="badge badge-muted">' + (pending ? 'pending update' : 'old worker') + '</span>';
       html += '</div>';
       html += '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">';
-      html += '<code style="font-size:12px;">npm run build</code><span style="font-size:12px;color:var(--ink-muted);">后重启</span><code style="font-size:12px;">npm run start</code><span style="font-size:12px;color:var(--ink-muted);">或</span><code style="font-size:12px;">npm run start:local-memory</code>';
+      html += '<button class="btn" data-action="refresh-dashboard">手动刷新</button><span style="font-size:12px;color:var(--ink-muted);">或重新打开 Viewer 后应用新 worker/viewer。</span>';
       html += '</div>';
       if (meta) html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">' + meta + '</div>';
       html += '</div>';
@@ -4801,11 +4803,17 @@
       state.dashboard.loaded = false;
       loadDashboard();
     }
+    function shouldDeferAutoRefresh(reason) {
+      return ['timer', 'poll', 'ws', 'visibility'].indexOf(reason || '') >= 0;
+    }
+    function markDashboardStale() {
+      state.dashboard.stale = true;
+    }
     function isViewingSessionDetail() {
       return state.activeTab === 'sessions' && !!state.sessions.selectedId;
     }
     function shouldDeferSessionsRefresh(reason) {
-      return isViewingSessionDetail() && ['timer', 'poll', 'ws', 'visibility'].indexOf(reason || '') >= 0;
+      return isViewingSessionDetail() && shouldDeferAutoRefresh(reason);
     }
     function sessionStaleNoticeMarkup() {
       if (!state.sessions.stale || !state.sessions.selectedId) return '';
@@ -4822,8 +4830,22 @@
     function refreshActiveTab(reason) {
       reason = reason || 'manual';
       switch (state.activeTab) {
-        case 'dashboard': state.dashboard.loaded = false; loadDashboard(); break;
-        case 'memories': state.memories.loaded = false; loadMemories(); break;
+        case 'dashboard':
+          if (shouldDeferAutoRefresh(reason)) {
+            markDashboardStale();
+          } else {
+            state.dashboard.loaded = false;
+            loadDashboard();
+          }
+          break;
+        case 'memories':
+          if (shouldDeferAutoRefresh(reason)) {
+            state.memories.loaded = false;
+          } else {
+            state.memories.loaded = false;
+            loadMemories();
+          }
+          break;
         case 'sessions':
           if (shouldDeferSessionsRefresh(reason)) {
             markSessionsStale();
@@ -4832,9 +4854,18 @@
             loadSessions({ showLoading: reason === 'manual', reason: reason });
           }
           break;
-        case 'lessons': state.lessons.loaded = false; loadLessons(); break;
-        case 'actions': state.actions.loaded = false; loadActions(); break;
-        case 'activity': state.activity.loaded = false; loadActivity(); break;
+        case 'lessons':
+          if (shouldDeferAutoRefresh(reason)) state.lessons.loaded = false;
+          else { state.lessons.loaded = false; loadLessons(); }
+          break;
+        case 'actions':
+          if (shouldDeferAutoRefresh(reason)) state.actions.loaded = false;
+          else { state.actions.loaded = false; loadActions(); }
+          break;
+        case 'activity':
+          if (shouldDeferAutoRefresh(reason)) state.activity.loaded = false;
+          else { state.activity.loaded = false; loadActivity(); }
+          break;
       }
     }
     function markMemoryViewsStale() {
@@ -6452,16 +6483,31 @@
       var requestSeq = (state.sessions.requestSeq || 0) + 1;
       state.sessions.requestSeq = requestSeq;
       var el = document.getElementById('view-sessions');
-      if (showLoading || !state.sessions.loaded) el.innerHTML = '<div class="loading">加载会话中...</div>';
+      var hasExistingSessions = state.sessions.items && state.sessions.items.length > 0;
+      var previousItems = hasExistingSessions ? state.sessions.items.slice() : [];
+      if (showLoading || (!state.sessions.loaded && !hasExistingSessions)) el.innerHTML = '<div class="loading">加载会话中...</div>';
       var results = await Promise.all([
         settledData('工作台会话', { sessions: [] }, function() { return apiGet('sessions'); }),
         settledData('本地会话', [], function() { return loadLocalCodexSessions(120); }),
         settledData('浏览器对话', { items: [] }, function() { return apiGet('review?limit=200'); })
       ]);
       if (state.sessions.requestSeq !== requestSeq) return;
+      if (reason !== 'manual' && isViewingSessionDetail()) {
+        state.sessions.loaded = true;
+        markSessionsStale();
+        return;
+      }
       state.sessions.warnings = results.filter(function(r) { return r.failed; }).map(function(r) { return r.label; });
       var browserSessions = browserReviewSessions((results[2].data && results[2].data.items) || []);
-      state.sessions.items = mergeSessions(((results[0].data && results[0].data.sessions) || []).concat(browserSessions), results[1].data || []).filter(function(s) { return !isDemoSession(s); });
+      var nextItems = mergeSessions(((results[0].data && results[0].data.sessions) || []).concat(browserSessions), results[1].data || []).filter(function(s) { return !isDemoSession(s); });
+      if (reason !== 'manual' && previousItems.length > 0 && nextItems.length === 0) {
+        state.sessions.items = previousItems;
+        state.sessions.loaded = true;
+        state.sessions.stale = true;
+        renderSessionsStaleNotice();
+        return;
+      }
+      state.sessions.items = nextItems;
       pruneSessionHighlightCache(state.sessions.items);
       pruneSessionDetailCache(state.sessions.items);
       if (reason === 'manual') state.sessions.stale = false;
@@ -6615,10 +6661,38 @@
       return view;
     }
 
-    function sessionDialogueHighlights(view) {
-      return (Array.isArray(view && view.highlights) ? view.highlights : []).filter(function(item) {
-        return item && (item.category === 'goal' || item.category === 'agent_output');
-      });
+    function sessionImportantHighlights(view) {
+      return (Array.isArray(view && view.highlights) ? view.highlights : [])
+        .filter(function(item) {
+          return item && (item.category === 'goal' || item.category === 'agent_output');
+        });
+    }
+
+    function dialogueTitleFromText(text) {
+      var clean = String(text || '').replace(/\s+/g, ' ').replace(/^(Agent output|Assistant response|User prompt|用户输入|Agent 回复)[:：]\s*/i, '').trim();
+      if (!clean) return '会话重点';
+      var issueMatch = clean.match(/^(会话重点展示中).{0,12}?(问题)/u);
+      if (issueMatch) return issueMatch[1] + '的' + issueMatch[2];
+      var preferred = clean.match(/^(.{4,24}?)[，。！？：:\n]/u);
+      if (preferred && preferred[1]) return preferred[1].trim();
+      return clean.slice(0, 24).trim() || '会话重点';
+    }
+
+    function isTechnicalHighlightTitle(title) {
+      var t = String(title || '').trim().toLowerCase();
+      return !t || [
+        'initial user goal',
+        'prompt_submit',
+        'agent output',
+        'assistant response',
+        'assistant',
+        'conversation'
+      ].indexOf(t) >= 0;
+    }
+
+    function highlightDisplayTitle(item) {
+      if (item && item.title && !isTechnicalHighlightTitle(item.title)) return item.title;
+      return dialogueTitleFromText(item && item.summary);
     }
 
     function renderSessionHighlights(sessionIdValue, view, expanded) {
@@ -6629,7 +6703,7 @@
         html += '<div style="font-size:13px;color:var(--ink-faint);margin-top:8px;">会话重点暂不可用</div></div>';
         return html;
       }
-      var highlights = sessionDialogueHighlights(view);
+      var highlights = sessionImportantHighlights(view);
       if (highlights.length === 0) {
         html += '<div style="font-size:13px;color:var(--ink-faint);margin-top:8px;">暂无会话重点</div></div>';
         return html;
@@ -6640,7 +6714,7 @@
         html += '<div style="display:grid;grid-template-columns:82px 1fr;gap:10px;padding:10px 0;border-bottom:1px solid var(--border-light);">';
         html += '<div><span class="badge badge-muted" style="font-size:10px;padding:3px 8px;">' + esc(label) + '</span></div>';
         html += '<div style="min-width:0;">';
-        html += '<div style="font-size:14px;color:var(--ink);font-weight:600;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;">' + esc(item.title || label) + '</div>';
+        html += '<div style="font-size:14px;color:var(--ink);font-weight:600;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;">' + esc(highlightDisplayTitle(item) || label) + '</div>';
         if (item.summary) html += '<div style="font-size:13px;color:var(--ink-muted);line-height:1.45;margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere;">' + esc(item.summary) + '</div>';
         html += '</div></div>';
       });
@@ -6670,6 +6744,7 @@
         var detailRequestSeq = (state.sessions.detailRequestSeq || 0) + 1;
         state.sessions.detailRequestSeq = detailRequestSeq;
         if (!panel.innerHTML) panel.innerHTML = '<div class="detail-panel"><h3>加载会话详情中…</h3></div>';
+        var highlightsPromise = getSessionHighlights(id, s);
         obs = Array.isArray(s.embeddedObservations) ? s.embeddedObservations : [];
         if (!obs.length) {
           var obsRes = await apiGet('observations?sessionId=' + encodeURIComponent(id));
@@ -6679,7 +6754,7 @@
           var localRes = await apiGet('local-agent-session-events?sessionId=' + encodeURIComponent(id));
           obs = (localRes && localRes.observations) || obs || [];
         }
-        highlightsView = await getSessionHighlights(id, s);
+        highlightsView = await highlightsPromise;
         if (state.sessions.detailRequestSeq !== detailRequestSeq || state.sessions.selectedId !== id) return;
         state.sessions.detailCacheById[id] = {
           cacheKey: cacheKey,
@@ -6689,14 +6764,11 @@
       }
 
       var typeCounts = {};
-      var toolCounts = {};
       var fileSet = new Set();
       var firstPromptFromObs = '';
       obs.forEach(function(o) {
         var t = o.type || o.hookType || 'other';
         typeCounts[t] = (typeCounts[t] || 0) + 1;
-        var tool = o.title || o.toolName;
-        if (tool && t !== 'conversation') toolCounts[tool] = (toolCounts[tool] || 0) + 1;
         (o.files || []).forEach(function(f) { fileSet.add(f); });
         if (!firstPromptFromObs && (o.userPrompt || (o.type === 'conversation' && o.narrative))) {
           firstPromptFromObs = o.userPrompt || o.narrative || '';
@@ -6750,28 +6822,6 @@
       }
       html += '</div>';
 
-      var topTools = Object.keys(toolCounts).sort(function(a, b) { return toolCounts[b] - toolCounts[a]; }).slice(0, 10);
-      if (topTools.length > 0) {
-        var maxC = toolCounts[topTools[0]] || 1;
-        html += '<div class="card" style="margin-bottom:12px;"><div class="card-title">操作概览</div>';
-        html += '<div class="bar-chart" style="margin-top:8px;">';
-        topTools.forEach(function(t) {
-          var pct = Math.round((toolCounts[t] / maxC) * 100);
-          html += '<div class="bar-row"><span class="bar-label" style="font-family:var(--font-mono);">' + esc(t) + '</span><div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;background:var(--accent);"></div></div><span class="bar-value">' + toolCounts[t] + '</span></div>';
-        });
-        html += '</div></div>';
-      }
-
-      var typeKeys = Object.keys(typeCounts).sort(function(a, b) { return typeCounts[b] - typeCounts[a]; });
-      if (typeKeys.length > 0) {
-        html += '<div class="card" style="margin-bottom:12px;"><div class="card-title">活动拆解</div>';
-        html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">';
-        typeKeys.forEach(function(t) {
-          html += '<span class="badge badge-muted" style="font-family:var(--font-mono);">' + esc(t.replace(/_/g, ' ')) + ' · ' + typeCounts[t] + '</span>';
-        });
-        html += '</div></div>';
-      }
-
       if (fileSet.size > 0) {
         var filesArr = Array.from(fileSet).slice(0, 30);
         html += '<div class="card" style="margin-bottom:12px;"><div class="card-title">文件</div>';
@@ -6784,12 +6834,9 @@
       html += '<div class="card" style="margin-bottom:12px;"><div class="card-title">来源信息</div>';
       html += '<div style="font-size:12px;font-family:var(--font-mono);margin-top:8px;line-height:1.7;">';
       var detailId = sessionId(s);
-      html += '<div><span style="color:var(--ink-muted);">id:</span> ' + esc(detailId || '无记录 ID') + '</div>';
-      html += '<div><span style="color:var(--ink-muted);">cwd:</span> ' + esc(s.cwd || '-') + '</div>';
-      html += '<div><span style="color:var(--ink-muted);">started:</span> ' + esc(formatTime(s.startedAt)) + '</div>';
-      if (s.endedAt) html += '<div><span style="color:var(--ink-muted);">ended:</span> ' + esc(formatTime(s.endedAt)) + '</div>';
-      if (s.model) html += '<div><span style="color:var(--ink-muted);">model:</span> ' + esc(s.model) + '</div>';
-      if (s.tags && s.tags.length) html += '<div><span style="color:var(--ink-muted);">tags:</span> ' + s.tags.map(esc).join(', ') + '</div>';
+      var source = inferSessionSource(s);
+      html += '<div><span style="color:var(--ink-muted);">Agent:</span> ' + esc(source.name || '本地记录') + '</div>';
+      html += '<div><span style="color:var(--ink-muted);">path:</span> ' + esc(s.cwd || '-') + '</div>';
       html += '</div></div>';
 
       html += '<div style="display:flex;gap:8px;">';
@@ -7748,9 +7795,9 @@
         }
       }
       if (state.activeTab === 'dashboard') {
-        loadDashboard();
+        markDashboardStale();
       }
-      if (state.activeTab === 'memories') loadMemories();
+      if (state.activeTab === 'memories') state.memories.loaded = false;
       if (state.activeTab === 'sessions') {
         if (isViewingSessionDetail()) {
           markSessionsStale();
@@ -7759,8 +7806,8 @@
           loadSessions({ showLoading: false, reason: 'ws' });
         }
       }
-      if (state.activeTab === 'lessons') loadLessons();
-      if (state.activeTab === 'actions') loadActions();
+      if (state.activeTab === 'lessons') state.lessons.loaded = false;
+      if (state.activeTab === 'actions') state.actions.loaded = false;
       if (state.activeTab === 'activity' && msg.observation) {
         state.activity.observations.unshift(msg.observation);
         renderActivity();

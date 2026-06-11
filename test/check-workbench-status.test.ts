@@ -42,7 +42,11 @@ async function startApiFixture(body: Record<string, unknown>): Promise<number> {
   }));
 }
 
-function runCheck(apiPort: number, viewerPort: number): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runCheck(
+  apiPort: number,
+  viewerPort: number,
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["scripts/check-workbench-status.mjs"], {
       cwd: new URL("..", import.meta.url),
@@ -50,6 +54,7 @@ function runCheck(apiPort: number, viewerPort: number): Promise<{ code: number |
         ...process.env,
         III_REST_PORT: String(apiPort),
         AGENTMEMORY_VIEWER_PORT: String(viewerPort),
+        ...extraEnv,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -85,7 +90,7 @@ describe("check-workbench-status runtime diagnostics", () => {
     expect(result.stdout).toContain("疑似旧 worker，请重启");
   });
 
-  it("fails when the worker is older than the latest dist build", async () => {
+  it("reports pending updates without failing local interactive checks", async () => {
     const viewerPort = await startViewerFixture();
     const apiPort = await startApiFixture({
       status: "healthy",
@@ -99,13 +104,43 @@ describe("check-workbench-status runtime diagnostics", () => {
         gitDirty: false,
         latestDistMtime: "2026-06-11T01:05:00.000Z",
         workerOlderThanDist: true,
+        updateAvailable: true,
+        updatePendingRestart: true,
+        nextActivation: "next_open_or_manual_refresh",
       },
     });
 
     const result = await runCheck(apiPort, viewerPort);
 
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("下一次打开或手动刷新后应用");
+    expect(result.stdout).toContain("abc1234");
+  });
+
+  it("fails on pending updates in CI or delivery checks", async () => {
+    const viewerPort = await startViewerFixture();
+    const apiPort = await startApiFixture({
+      status: "healthy",
+      version: "0.9.24",
+      viewerPort,
+      viewerSkipped: false,
+      runtime: {
+        workerStartedAt: "2026-06-11T01:00:00.000Z",
+        gitCommit: "abc1234",
+        gitBranch: "feature/runtime",
+        gitDirty: false,
+        latestDistMtime: "2026-06-11T01:05:00.000Z",
+        workerOlderThanDist: true,
+        updateAvailable: true,
+        updatePendingRestart: true,
+        nextActivation: "next_open_or_manual_refresh",
+      },
+    });
+
+    const result = await runCheck(apiPort, viewerPort, { CI: "1" });
+
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain("build 后未重启 worker");
+    expect(result.stdout).toContain("下一次打开或手动刷新后应用");
     expect(result.stdout).toContain("abc1234");
   });
 
@@ -123,6 +158,9 @@ describe("check-workbench-status runtime diagnostics", () => {
         gitDirty: true,
         latestDistMtime: "2026-06-11T01:00:00.000Z",
         workerOlderThanDist: false,
+        updateAvailable: false,
+        updatePendingRestart: false,
+        nextActivation: "next_open_or_manual_refresh",
       },
     });
 

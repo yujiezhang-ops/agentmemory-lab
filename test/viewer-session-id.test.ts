@@ -219,7 +219,7 @@ describe("viewer session rendering", () => {
     expect(getElement("view-dashboard").innerHTML).toContain("未命名会话");
   });
 
-  it("shows a restart hint when the dashboard health runtime is stale", () => {
+  it("shows a low-interruption update pending hint when dashboard runtime is stale", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     sandbox.state.dashboard = {
       loaded: true,
@@ -233,6 +233,9 @@ describe("viewer session rendering", () => {
           gitDirty: false,
           latestDistMtime: "2026-06-11T01:05:00.000Z",
           workerOlderThanDist: true,
+          updateAvailable: true,
+          updatePendingRestart: true,
+          nextActivation: "next_open_or_manual_refresh",
         },
       },
       sessions: [],
@@ -246,9 +249,59 @@ describe("viewer session rendering", () => {
 
     expect(() => sandbox.renderDashboard()).not.toThrow();
     const html = getElement("view-dashboard").innerHTML;
-    expect(html).toContain("工作台需要重启");
-    expect(html).toContain("build 后未重启 worker");
-    expect(html).toContain("npm run start:local-memory");
+    expect(html).toContain("更新待应用");
+    expect(html).toContain("下一次打开或手动刷新后应用");
+    expect(html).not.toContain("工作台需要重启");
+  });
+
+  it("marks dashboard stale on websocket updates without replacing the current dashboard DOM", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const dashboard = getElement("view-dashboard");
+    let healthRequests = 0;
+    sandbox.fetch = async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/health")) healthRequests++;
+      if (url.includes("/sessions")) {
+        return {
+          ok: true,
+          json: async () => ({
+            sessions: [
+              {
+                id: "dash-session",
+                status: "active",
+                observationCount: healthRequests,
+                startedAt: "2026-06-11T08:00:00Z",
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("/memories")) return { ok: true, json: async () => ({ memories: [] }) };
+      if (url.includes("/audit")) return { ok: true, json: async () => ({ entries: [] }) };
+      if (url.includes("/lessons")) return { ok: true, json: async () => ({ lessons: [] }) };
+      if (url.includes("/health")) {
+        return { ok: true, json: async () => ({ status: "healthy", health: {}, runtime: { workerOlderThanDist: false } }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    };
+
+    sandbox.state.activeTab = "dashboard";
+    await sandbox.loadDashboard();
+    const before = dashboard.innerHTML;
+
+    sandbox.routeWsMessage({
+      observation: {
+        id: "dash-obs-new",
+        sessionId: "dash-session",
+        timestamp: "2026-06-11T08:01:00Z",
+      },
+    });
+    await flushPromises(12);
+
+    expect(healthRequests).toBe(1);
+    expect(sandbox.state.dashboard.stale).toBe(true);
+    expect(dashboard.innerHTML).toBe(before);
+    expect(dashboard.innerHTML).not.toContain("加载总览中");
   });
 
   it("does not throw when timeline and sessions tabs receive sessions missing ids", () => {
@@ -287,7 +340,7 @@ describe("viewer session rendering", () => {
                 sessionId: "session-1",
                 category: "goal",
                 title: "Initial user goal",
-                summary: "提交 PR 帮助项目构建",
+                summary: "会话重点展示中有几点展示的问题，请审查并构建工作计划",
                 timestamp: "2026-06-11T08:00:00Z",
                 files: [],
                 importance: 9,
@@ -298,10 +351,32 @@ describe("viewer session rendering", () => {
                 sessionId: "session-1",
                 category: "agent_output",
                 title: "Agent output",
-                summary: "我会整理这次会话中对话框可见的重点。",
+                summary: "我会先审查当前链路，再整理一个可执行的修复计划。",
                 timestamp: "2026-06-11T08:05:00Z",
                 files: [],
                 importance: 8,
+                confidence: 0.7,
+              },
+              {
+                id: "validation_obs-3",
+                sessionId: "session-1",
+                category: "validation",
+                title: "验证: npm test",
+                summary: "npm test passed: 12 passed, 0 failed.",
+                timestamp: "2026-06-11T08:06:00Z",
+                files: ["test/session-highlights.test.ts"],
+                importance: 8,
+                confidence: 0.75,
+              },
+              {
+                id: "todo_obs-4",
+                sessionId: "session-1",
+                category: "todo",
+                title: "待办",
+                summary: "TODO: review generated action candidates in v1.1.",
+                timestamp: "2026-06-11T08:07:00Z",
+                files: [],
+                importance: 7,
                 confidence: 0.7,
               },
             ],
@@ -335,10 +410,84 @@ describe("viewer session rendering", () => {
     expect(detail).toContain("会话重点");
     expect(detail).toContain("用户");
     expect(detail).toContain("Agent");
-    expect(detail).toContain("提交 PR 帮助项目构建");
-    expect(detail).toContain("我会整理这次会话中对话框可见的重点");
-    expect(detail).not.toContain("命令");
-    expect(detail).not.toContain("src/viewer/index.html");
+    expect(detail).toContain("会话重点展示中的问题");
+    expect(detail).toContain("我会先审查当前链路");
+    expect(detail).toContain("会话重点展示中有几点展示的问题");
+    expect(detail).not.toContain("验证");
+    expect(detail).not.toContain("npm test passed");
+    expect(detail).not.toContain("待办");
+    expect(detail).not.toContain("review generated action candidates");
+    expect(detail).not.toContain("Initial user goal");
+    expect(detail).not.toContain("Agent output");
+  });
+
+  it("shows only agent and session path in source info without old overview blocks", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.fetch = async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("session/highlights")) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            highlights: [
+              {
+                id: "goal-1",
+                sessionId: "source-session",
+                category: "goal",
+                title: "会话重点展示中的问题",
+                summary: "会话重点展示中的问题需要继续审查。",
+                files: [],
+                importance: 9,
+                confidence: 0.8,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ observations: [] }) };
+    };
+
+    sandbox.state.sessions.items = [
+      {
+        id: "source-session",
+        agentId: "Codex",
+        cwd: "/Users/ppio/project",
+        model: "gpt-test",
+        tags: ["debug", "viewer"],
+        startedAt: "2026-06-11T08:00:00Z",
+        endedAt: "2026-06-11T08:05:00Z",
+        embeddedObservations: [
+          {
+            id: "obs-1",
+            type: "command_run",
+            title: "Bash",
+            timestamp: "2026-06-11T08:01:00Z",
+            narrative: "npm test passed",
+            files: ["src/viewer/index.html"],
+          },
+        ],
+      },
+    ];
+    sandbox.state.sessions.selectedId = "source-session";
+
+    await sandbox.renderSessionDetail();
+
+    const detail = getElement("session-detail").innerHTML;
+    expect(detail).not.toContain("操作概览");
+    expect(detail).not.toContain("活动拆解");
+    expect(detail).toContain("来源信息");
+    expect(detail).toContain("Agent:");
+    expect(detail).toContain("Codex");
+    expect(detail).toContain("path:");
+    expect(detail).toContain("/Users/ppio/project");
+    expect(detail).not.toContain("id:");
+    expect(detail).not.toContain("started:");
+    expect(detail).not.toContain("ended:");
+    expect(detail).not.toContain("model:");
+    expect(detail).not.toContain("tags:");
+    expect(detail).not.toContain("gpt-test");
+    expect(detail).not.toContain("debug");
   });
 
   it("keeps session detail stable when highlights are empty or unavailable", async () => {
@@ -607,7 +756,7 @@ describe("viewer session rendering", () => {
 
     sandbox.state.activeTab = "sessions";
     sandbox.refreshActiveTab("timer");
-    await flushPromises();
+    await flushPromises(12);
 
     expect(sessionRequests).toBe(1);
     expect(sandbox.state.sessions.stale).toBe(true);
@@ -628,6 +777,183 @@ describe("viewer session rendering", () => {
     expect(sandbox.state.sessions.stale).toBe(true);
     expect(view.innerHTML).toBe(before);
     expect(getElement("sessions-stale-notice").innerHTML).toContain("有新记录");
+    expect(view.innerHTML).not.toContain("加载会话中");
+  });
+
+  it("keeps the sessions list visible while websocket refreshes reload it in the background", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const view = getElement("view-sessions");
+    let sessionRequests = 0;
+    sandbox.fetch = async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/sessions")) {
+        sessionRequests++;
+        return {
+          ok: true,
+          json: async () => ({
+            sessions: [
+              {
+                id: `list-session-${sessionRequests}`,
+                project: "AgentMemory- Session",
+                cwd: "/Users/ppio/project",
+                startedAt: "2026-06-11T08:00:00Z",
+                updatedAt: `2026-06-11T08:0${sessionRequests}:00Z`,
+                observationCount: sessionRequests,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ items: [], observations: [] }) };
+    };
+
+    await sandbox.loadSessions({ showLoading: true, reason: "manual" });
+    const before = view.innerHTML;
+
+    sandbox.state.activeTab = "sessions";
+    sandbox.routeWsMessage({
+      observation: {
+        id: "obs-list-new",
+        sessionId: "list-session-1",
+        timestamp: "2026-06-11T08:02:00Z",
+      },
+    });
+
+    expect(sessionRequests).toBe(2);
+    expect(view.innerHTML).toBe(before);
+    expect(view.innerHTML).not.toContain("加载会话中");
+
+    await flushPromises(12);
+
+    expect(view.innerHTML).toContain("list-session-2");
+    expect(view.innerHTML).not.toContain("加载会话中");
+  });
+
+  it("keeps the existing sessions list when background refresh cannot read sessions", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const view = getElement("view-sessions");
+    let failBackground = false;
+    sandbox.fetch = async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/sessions")) {
+        if (failBackground) return { ok: false, json: async () => ({}) };
+        return {
+          ok: true,
+          json: async () => ({
+            sessions: [
+              {
+                id: "stable-list-session",
+                project: "AgentMemory- Session",
+                cwd: "/Users/ppio/project",
+                startedAt: "2026-06-11T08:00:00Z",
+                updatedAt: "2026-06-11T08:00:00Z",
+                observationCount: 1,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false, json: async () => ({}) };
+    };
+
+    await sandbox.loadSessions({ showLoading: true, reason: "manual" });
+    const before = view.innerHTML;
+    failBackground = true;
+
+    sandbox.state.activeTab = "sessions";
+    await sandbox.loadSessions({ showLoading: false, reason: "ws" });
+    await flushPromises(12);
+
+    expect(sandbox.state.sessions.stale).toBe(true);
+    expect(view.innerHTML).toBe(before);
+    expect(view.innerHTML).toContain("stable-list-session");
+    expect(view.innerHTML).not.toContain("暂无会话");
+    expect(view.innerHTML).not.toContain("加载会话中");
+  });
+
+  it("does not let an in-flight background refresh replace a newly opened session detail", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const view = getElement("view-sessions");
+    let resolveSecondSessions: ((value: unknown) => void) | null = null;
+    let sessionRequests = 0;
+    sandbox.fetch = async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/sessions")) {
+        sessionRequests++;
+        if (sessionRequests === 2) {
+          await new Promise((resolve) => {
+            resolveSecondSessions = resolve;
+          });
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            sessions: [
+              {
+                id: "race-session",
+                project: "AgentMemory- Session",
+                cwd: "/Users/ppio/project",
+                startedAt: "2026-06-11T08:00:00Z",
+                updatedAt: `2026-06-11T08:0${sessionRequests}:00Z`,
+                observationCount: sessionRequests,
+                embeddedObservations: [
+                  {
+                    id: "race-obs",
+                    type: "conversation",
+                    timestamp: "2026-06-11T08:00:00Z",
+                    narrative: "用户正在阅读的详情",
+                  },
+                ],
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("session/highlights")) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            highlights: [
+              {
+                id: "goal-race",
+                sessionId: "race-session",
+                category: "goal",
+                title: "阅读中的重点",
+                summary: "用户正在阅读会话重点。",
+                files: [],
+                importance: 9,
+                confidence: 0.8,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ items: [], observations: [] }) };
+    };
+
+    await sandbox.loadSessions({ showLoading: true, reason: "manual" });
+    sandbox.state.activeTab = "sessions";
+    const backgroundRefresh = sandbox.loadSessions({ showLoading: false, reason: "ws" });
+    await flushPromises(4);
+
+    sandbox.state.sessions.selectedId = "race-session";
+    sandbox.renderSessions();
+    await sandbox.renderSessionDetail();
+    const listBeforeRefreshSettles = view.innerHTML;
+    const detailBeforeRefreshSettles = getElement("session-detail").innerHTML;
+
+    expect(detailBeforeRefreshSettles).toContain("会话重点");
+    expect(detailBeforeRefreshSettles).toContain("用户正在阅读会话重点");
+
+    resolveSecondSessions?.(undefined);
+    await backgroundRefresh;
+    await flushPromises(12);
+
+    expect(sandbox.state.sessions.stale).toBe(true);
+    expect(view.innerHTML).toBe(listBeforeRefreshSettles);
+    expect(getElement("session-detail").innerHTML).toBe(detailBeforeRefreshSettles);
+    expect(getElement("session-detail").innerHTML).toContain("用户正在阅读会话重点");
     expect(view.innerHTML).not.toContain("加载会话中");
   });
 

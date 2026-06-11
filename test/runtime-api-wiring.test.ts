@@ -14,6 +14,9 @@ describe("runtime info API wiring", () => {
 
     expect(api).toContain('from "../runtime/info.js"');
     expect(api).toContain("runtimeInfoProvider.getRuntimeInfo()");
+    expect(api).toContain("updateAvailable");
+    expect(api).toContain("updatePendingRestart");
+    expect(api).toContain("nextActivation");
     expect(api).toMatch(/body:\s*\{[\s\S]*status,[\s\S]*service:\s*"agentmemory"[\s\S]*runtime[,}]/);
     expect(api).not.toContain("/agentmemory/runtime");
   });
@@ -28,6 +31,9 @@ describe("runtime info API wiring", () => {
     expect(livenessBlock).toContain("runtime:");
     expect(livenessBlock).toContain("workerStartedAt");
     expect(livenessBlock).toContain("workerOlderThanDist");
+    expect(livenessBlock).toContain("updateAvailable");
+    expect(livenessBlock).toContain("updatePendingRestart");
+    expect(livenessBlock).toContain("nextActivation");
     expect(livenessBlock).not.toContain("gitCommit");
     expect(livenessBlock).not.toContain("gitBranch");
     expect(livenessBlock).not.toContain("gitDirty");

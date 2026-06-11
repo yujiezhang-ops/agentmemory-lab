@@ -20,6 +20,7 @@ import { scoreSummary } from "../eval/quality.js";
 import type { MetricsStore } from "../eval/metrics-store.js";
 import { safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
+import { extractImportantInfo } from "./important-info.js";
 
 // Per-chunk observation budget when a session is too large to fit in one
 // LLM call. Default ≈ 50k input tokens per chunk at ~110 tok/obs — fits
@@ -241,14 +242,60 @@ export function registerSummarizeFunction(
       }
 
       if (provider.name === "noop") {
-        logger.info("Summarize skipped — no LLM provider configured", {
+        const extracted = extractImportantInfo(session, compressed);
+        const summary = extracted.summary;
+        const summaryForValidation = {
+          title: summary.title,
+          narrative: summary.narrative,
+          keyDecisions: summary.keyDecisions,
+          filesModified: summary.filesModified,
+          concepts: summary.concepts,
+        };
+        const validation = validateOutput(
+          SummaryOutputSchema,
+          summaryForValidation,
+          "mem::summarize",
+        );
+        if (!validation.valid) {
+          const latencyMs = Date.now() - startMs;
+          if (metricsStore) {
+            await metricsStore.record("mem::summarize", latencyMs, false);
+          }
+          logger.warn("Extractive summary validation failed", {
+            sessionId,
+            errors: validation.result.errors,
+          });
+          return { success: false, error: "validation_failed" };
+        }
+        const qualityScore = scoreSummary(summaryForValidation);
+        await kv.set(KV.summaries, sessionId, summary);
+        await safeAudit(kv, "compress", "mem::summarize", [sessionId], {
+          title: summary.title,
+          observationCount: compressed.length,
+          llmUsed: false,
+          mode: "extractive",
+        });
+        const latencyMs = Date.now() - startMs;
+        if (metricsStore) {
+          await metricsStore.record(
+            "mem::summarize",
+            latencyMs,
+            true,
+            qualityScore,
+          );
+        }
+        logger.info("Session summarized with extractive fallback", {
           sessionId,
+          title: summary.title,
+          candidates: extracted.candidates.length,
+          qualityScore,
         });
         return {
-          success: false,
-          error: "no_provider",
-          reason:
-            "No LLM provider key set; Summarize is a no-op. Set ANTHROPIC_API_KEY (or GEMINI/OPENROUTER/MINIMAX) in ~/.agentmemory/.env to enable.",
+          success: true,
+          summary,
+          qualityScore,
+          llmUsed: false,
+          mode: "extractive",
         };
       }
 

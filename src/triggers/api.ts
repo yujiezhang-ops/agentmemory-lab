@@ -253,6 +253,9 @@ export function registerApiTriggers(
           runtime: {
             workerStartedAt: runtime.workerStartedAt,
             workerOlderThanDist: runtime.workerOlderThanDist,
+            updateAvailable: runtime.updateAvailable,
+            updatePendingRestart: runtime.updatePendingRestart,
+            nextActivation: runtime.nextActivation,
           },
         },
       };

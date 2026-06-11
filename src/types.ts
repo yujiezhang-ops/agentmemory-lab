@@ -21,6 +21,9 @@ export interface RuntimeInfo {
   gitDirty: boolean | null;
   latestDistMtime: string | null;
   workerOlderThanDist: boolean;
+  updateAvailable: boolean;
+  updatePendingRestart: boolean;
+  nextActivation: "next_open_or_manual_refresh";
 }
 
 export interface CommitLink {

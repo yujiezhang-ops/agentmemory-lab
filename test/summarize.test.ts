@@ -182,6 +182,77 @@ describe("mem::summarize chunking", () => {
     expect(stored?.title).toBe("Small session");
   });
 
+  it("noop provider persists an extractive summary without calling an LLM", async () => {
+    const provider: MemoryProvider & { calls: Array<{ system: string; user: string }> } = {
+      name: "noop",
+      calls: [],
+      compress: async () => "",
+      summarize: async (system: string, user: string) => {
+        provider.calls.push({ system, user });
+        return "";
+      },
+    };
+    const { handler, kv } = await setupHandler({
+      sessionId: "ses_noop",
+      obsCount: 0,
+      provider,
+    });
+    const session = (await kv.get<Session>("sessions", "ses_noop"))!;
+    await kv.set("sessions", "ses_noop", {
+      ...session,
+      firstPrompt: "Add zero-LLM important info extraction",
+    });
+    await kv.set("obs:ses_noop", "todo", {
+      ...makeObs(1, "ses_noop"),
+      type: "task",
+      title: "TODO",
+      narrative: "TODO: wire noop summarize fallback and run npm test.",
+      files: ["src/functions/summarize.ts"],
+    } satisfies CompressedObservation);
+    await kv.set("obs:ses_noop", "validation", {
+      ...makeObs(2, "ses_noop"),
+      type: "command_run",
+      title: "npm test",
+      narrative: "npm test -- --run test/summarize.test.ts passed: 12 passed, 0 failed.",
+      files: ["test/summarize.test.ts"],
+    } satisfies CompressedObservation);
+
+    const result: any = await handler({ sessionId: "ses_noop" });
+
+    expect(result.success).toBe(true);
+    expect(result.llmUsed).toBe(false);
+    expect(result.mode).toBe("extractive");
+    expect(provider.calls).toHaveLength(0);
+    expect(result.summary.title).toContain("Add zero-LLM");
+    expect(result.summary.narrative).toContain("TODO");
+    expect(result.summary.filesModified).toEqual([
+      "src/functions/summarize.ts",
+      "test/summarize.test.ts",
+    ]);
+    const stored: any = await kv.get("summaries", "ses_noop");
+    expect(stored?.sessionId).toBe("ses_noop");
+    expect(stored?.title).toBe(result.summary.title);
+    expect(stored?.llmUsed).toBeUndefined();
+    expect(stored?.mode).toBeUndefined();
+  });
+
+  it("empty observation sessions still return no_observations before noop fallback", async () => {
+    const provider: MemoryProvider = {
+      name: "noop",
+      compress: async () => "",
+      summarize: async () => "",
+    };
+    const { handler } = await setupHandler({
+      sessionId: "ses_empty_noop",
+      obsCount: 0,
+      provider,
+    });
+
+    const result: any = await handler({ sessionId: "ses_empty_noop" });
+
+    expect(result).toMatchObject({ success: false, error: "no_observations" });
+  });
+
   it("large session map-reduces: N chunk calls + 1 reduce call", async () => {
     process.env.SUMMARIZE_CHUNK_SIZE = "100";
     process.env.SUMMARIZE_CHUNK_CONCURRENCY = "1"; // serial keeps call ordering deterministic

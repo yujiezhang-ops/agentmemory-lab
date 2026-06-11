@@ -1,6 +1,7 @@
 const apiPort = Number(process.env.III_REST_PORT || process.env.AGENTMEMORY_API_PORT || 3111);
 const expectedViewerPort = Number(process.env.AGENTMEMORY_VIEWER_PORT || apiPort + 2);
 const apiBase = `http://127.0.0.1:${apiPort}`;
+const strictUpdateCheck = process.env.CI === '1' || process.env.AGENTMEMORY_WORKBENCH_STRICT_UPDATES === '1';
 
 async function fetchJson(url) {
   const res = await fetch(url, { headers: { Accept: 'application/json' } });
@@ -33,7 +34,9 @@ function printSummary(summary) {
     console.log(`Worker: commit ${commit} (${branch}, ${dirty})`);
     if (runtime.workerStartedAt) console.log(`        started ${runtime.workerStartedAt}`);
     if (runtime.latestDistMtime) console.log(`        dist ${runtime.latestDistMtime}`);
-    if (runtime.workerOlderThanDist) console.log('        stale: workerOlderThanDist=true');
+    if (runtime.updatePendingRestart || runtime.workerOlderThanDist) {
+      console.log('        update pending: 下一次打开或手动刷新后应用');
+    }
   } else {
     console.log('Worker: runtime metadata missing');
   }
@@ -80,9 +83,14 @@ if (!summary.api.runtime) {
   console.log('Next: 疑似旧 worker，请重启。运行 `npm run build` 后，请重启 `npm run start` 或 `npm run start:local-memory`。');
   process.exit(1);
 }
-if (summary.api.runtime.workerOlderThanDist) {
-  console.log('Next: build 后未重启 worker。dist 比当前 worker 启动时间更新，请重启 `npm run start` 或 `npm run start:local-memory`。');
-  process.exit(1);
+if (summary.api.runtime.updatePendingRestart || summary.api.runtime.workerOlderThanDist) {
+  console.log('Next: 已检测到更新，下一次打开或手动刷新后应用。');
+  if (!strictUpdateCheck) {
+    console.log('Note: 本地交互模式不把待应用更新视为阻塞错误；CI/交付检查可设置 CI=1 或 AGENTMEMORY_WORKBENCH_STRICT_UPDATES=1。');
+  } else {
+    console.log('Note: CI/交付模式将待应用更新视为失败，请重启 worker 后重跑检查。');
+    process.exit(1);
+  }
 }
 if (body.viewerSkipped || !summary.viewer.ok) {
   console.log('Next: API is running, but the Viewer is not reachable. Another process may be using the viewer port; restart the workbench after freeing the port.');

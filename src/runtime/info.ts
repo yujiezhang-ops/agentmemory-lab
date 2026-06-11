@@ -87,13 +87,17 @@ export function createRuntimeInfoProvider(
         gitInfoPromise,
         latestDistMtime(distFiles),
       ]);
+      const updateAvailable = distMtime ? distMtime.getTime() > workerStartedAtDate.getTime() : false;
       return {
         workerStartedAt,
         gitCommit: gitInfo.gitCommit,
         gitBranch: gitInfo.gitBranch,
         gitDirty: gitInfo.gitDirty,
         latestDistMtime: distMtime ? distMtime.toISOString() : null,
-        workerOlderThanDist: distMtime ? distMtime.getTime() > workerStartedAtDate.getTime() : false,
+        workerOlderThanDist: updateAvailable,
+        updateAvailable,
+        updatePendingRestart: updateAvailable,
+        nextActivation: "next_open_or_manual_refresh",
       };
     },
   };

@@ -56,9 +56,29 @@ describe("runtime info", () => {
 
       expect(info.latestDistMtime).toBeTruthy();
       expect(info.workerOlderThanDist).toBe(true);
+      expect(info.updateAvailable).toBe(true);
+      expect(info.updatePendingRestart).toBe(true);
+      expect(info.nextActivation).toBe("next_open_or_manual_refresh");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("does not report update pending when only session data changes", async () => {
+    const provider = createRuntimeInfoProvider({
+      now: () => new Date("2026-06-11T01:00:00.000Z"),
+      git: async () => ({ gitCommit: "abc1234", gitBranch: "main", gitDirty: false }),
+      distFiles: [],
+    });
+
+    const before = await provider.getRuntimeInfo();
+    const afterObservation = await provider.getRuntimeInfo();
+
+    expect(before.workerOlderThanDist).toBe(false);
+    expect(afterObservation.workerOlderThanDist).toBe(false);
+    expect(afterObservation.updateAvailable).toBe(false);
+    expect(afterObservation.updatePendingRestart).toBe(false);
+    expect(afterObservation.nextActivation).toBe("next_open_or_manual_refresh");
   });
 
   it("falls back to null git fields when git is unavailable", async () => {

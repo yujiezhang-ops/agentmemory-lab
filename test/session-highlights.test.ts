@@ -182,7 +182,7 @@ describe("mem::session-highlights", () => {
     }
   });
 
-  it("builds a conversation-only highlights view without an LLM provider", async () => {
+  it("builds conversation-only highlights without an LLM provider", async () => {
     const result = (await sdk.trigger("mem::session-highlights", {
       sessionId: "ses_highlights",
       maxItems: 20,
@@ -198,22 +198,273 @@ describe("mem::session-highlights", () => {
     expect(new Set(categories)).toEqual(new Set(["goal", "agent_output"]));
     expect(categories).not.toContain("mcp");
     expect(categories).not.toContain("command");
-    expect(categories).not.toContain("validation");
-    expect(categories).not.toContain("failure");
-    expect(categories).not.toContain("file");
     expect(categories).not.toContain("skill");
+    expect(categories).not.toContain("failure");
+    expect(categories).not.toContain("validation");
+    expect(categories).not.toContain("file");
     expect(categories).not.toContain("todo");
     expect(result.stats.fileCount).toBe(0);
     expect(result.stats.toolCount).toBe(0);
+    expect(result.stats.categoryCounts.goal).toBeGreaterThan(0);
+    expect(result.stats.categoryCounts.agent_output).toBeGreaterThan(0);
+    expect(result.stats.categoryCounts.failure).toBe(0);
+    expect(result.stats.categoryCounts.validation).toBe(0);
+    expect(result.stats.categoryCounts.file).toBe(0);
+    expect(result.stats.categoryCounts.todo).toBe(0);
 
     const summaries = result.highlights.map((h) => h.summary).join("\n");
     expect(summaries).toContain("Build a zero-LLM session highlights backend");
     expect(summaries).toContain("把会话重点限制为用户和 Agent");
     expect(summaries).toContain("conversation-only");
     expect(summaries).not.toContain("npm test");
+    expect(summaries).not.toContain("sessionId was missing");
+    expect(summaries).not.toContain("src/functions/session-highlights.ts");
     expect(summaries).not.toContain("apply_patch");
     expect(summaries).not.toContain("function_id");
     expect(summaries).not.toContain("toolInput");
+
+    const titles = result.highlights.map((h) => h.title);
+    expect(titles).not.toContain("Initial user goal");
+    expect(titles).not.toContain("Agent output");
+    expect(titles).not.toContain("prompt_submit");
+  });
+
+  it("generates dialogue titles from Chinese prompt and agent response text", async () => {
+    await kv.set("mem:sessions", "cn_titles", {
+      id: "cn_titles",
+      project: "agentmemory-lab",
+      cwd: "/repo/agentmemory-lab",
+      startedAt: "2026-06-11T03:00:00.000Z",
+      status: "completed",
+      observationCount: 2,
+      firstPrompt: "会话重点展示中有几点展示的问题，请审查并构建工作计划",
+    } satisfies Session);
+    await kv.set("mem:obs:cn_titles", "cn_agent", makeRawObs(
+      "cn_agent",
+      "2026-06-11T03:01:00.000Z",
+      {
+        sessionId: "cn_titles",
+        hookType: "stop",
+        assistantResponse: "我会先审查当前链路，再整理一个可执行的修复计划。",
+      },
+    ));
+
+    const result = (await sdk.trigger("mem::session-highlights", {
+      sessionId: "cn_titles",
+      maxItems: 10,
+    })) as SessionHighlightsView;
+
+    const goal = result.highlights.find((h) => h.category === "goal");
+    const agent = result.highlights.find((h) => h.category === "agent_output");
+    expect(goal?.title).toBe("会话重点展示中的问题");
+    expect(agent?.title).toBe("我会先审查当前链路");
+    expect(result.highlights.map((h) => h.title).join("\n")).not.toMatch(/Initial user goal|Agent output|prompt_submit/);
+  });
+
+  it("keeps the latest agent output within maxItems when goals overflow the limit", async () => {
+    await kv.set("mem:sessions", "overflow_agent", {
+      id: "overflow_agent",
+      project: "agentmemory-lab",
+      cwd: "/repo/agentmemory-lab",
+      startedAt: "2026-06-11T04:00:00.000Z",
+      status: "completed",
+      observationCount: 15,
+      firstPrompt: "会话重点展示中的第 0 个用户目标",
+    } satisfies Session);
+
+    for (let index = 1; index <= 13; index += 1) {
+      await kv.set("mem:obs:overflow_agent", `goal_${index}`, makeRawObs(
+        `goal_${index}`,
+        `2026-06-11T04:${String(index).padStart(2, "0")}:00.000Z`,
+        {
+          sessionId: "overflow_agent",
+          hookType: "prompt_submit",
+          userPrompt: `会话重点展示中的第 ${index} 个用户目标`,
+        },
+      ));
+    }
+    await kv.set("mem:obs:overflow_agent", "agent_early", makeRawObs(
+      "agent_early",
+      "2026-06-11T04:20:00.000Z",
+      {
+        sessionId: "overflow_agent",
+        hookType: "stop",
+        assistantResponse: "我会先整理已有会话重点。",
+      },
+    ));
+    await kv.set("mem:obs:overflow_agent", "agent_latest", makeRawObs(
+      "agent_latest",
+      "2026-06-11T04:21:00.000Z",
+      {
+        sessionId: "overflow_agent",
+        hookType: "stop",
+        assistantResponse: "我会给出最终修复计划，并说明验证命令。",
+      },
+    ));
+
+    const result = (await sdk.trigger("mem::session-highlights", {
+      sessionId: "overflow_agent",
+      maxItems: 12,
+    })) as SessionHighlightsView;
+
+    expect(result.highlights).toHaveLength(12);
+    const agentOutputs = result.highlights.filter((h) => h.category === "agent_output");
+    expect(agentOutputs).toHaveLength(1);
+    expect(agentOutputs[0]?.summary).toContain("我会给出最终修复计划");
+    expect(result.stats.categoryCounts.agent_output).toBe(1);
+    expect(result.stats.highlightCount).toBe(12);
+  });
+
+  it("treats role-lost compressed agent plan output as agent_output", async () => {
+    await kv.set("mem:sessions", "role_lost_agent", {
+      id: "role_lost_agent",
+      project: "agentmemory-lab",
+      cwd: "/repo/agentmemory-lab",
+      startedAt: "2026-06-11T06:00:00.000Z",
+      status: "completed",
+      observationCount: 2,
+      firstPrompt: "请构建零 LLM 重要信息抽取计划。",
+    } satisfies Session);
+    await kv.set("mem:obs:role_lost_agent", "role_lost_user", makeObs(
+      "role_lost_user",
+      "2026-06-11T06:00:01.000Z",
+      {
+        sessionId: "role_lost_agent",
+        type: "conversation",
+        title: "prompt_submit",
+        narrative: "请构建零 LLM 重要信息抽取计划。",
+      },
+    ));
+    await kv.set("mem:obs:role_lost_agent", "role_lost_plan", makeObs(
+      "role_lost_plan",
+      "2026-06-11T06:01:00.000Z",
+      {
+        sessionId: "role_lost_agent",
+        type: "conversation",
+        title: "prompt_submit",
+        narrative:
+          "# 零 LLM 重要信息抽取 v1 计划\n\n## Summary\n目标是先做一个后端抽取器。\n\n## Key Changes\n- 使用现有 observation 数据。\n\n## Test Plan\n- npm test。",
+      },
+    ));
+
+    const result = (await sdk.trigger("mem::session-highlights", {
+      sessionId: "role_lost_agent",
+      maxItems: 12,
+    })) as SessionHighlightsView;
+
+    const agent = result.highlights.find((h) => h.sourceObservationId === "role_lost_plan");
+    expect(agent?.category).toBe("agent_output");
+    expect(agent?.summary).toContain("零 LLM 重要信息抽取");
+    expect(result.coverage.hasAssistantOutputs).toBe(true);
+    expect(result.stats.categoryCounts.agent_output).toBe(1);
+  });
+
+  it("keeps user-pasted plans and review findings as goals when roles are compressed away", async () => {
+    await kv.set("mem:sessions", "role_lost_user_plan", {
+      id: "role_lost_user_plan",
+      project: "agentmemory-lab",
+      cwd: "/repo/agentmemory-lab",
+      startedAt: "2026-06-11T06:10:00.000Z",
+      status: "completed",
+      observationCount: 2,
+      firstPrompt: "PLEASE IMPLEMENT THIS PLAN:",
+    } satisfies Session);
+    await kv.set("mem:obs:role_lost_user_plan", "user_pasted_plan", makeObs(
+      "user_pasted_plan",
+      "2026-06-11T06:10:01.000Z",
+      {
+        sessionId: "role_lost_user_plan",
+        type: "conversation",
+        title: "prompt_submit",
+        narrative:
+          "PLEASE IMPLEMENT THIS PLAN:\n# 会话重点修复计划\n\n## Summary\n只展示用户和 Agent。",
+      },
+    ));
+    await kv.set("mem:obs:role_lost_user_plan", "review_findings", makeObs(
+      "review_findings",
+      "2026-06-11T06:11:00.000Z",
+      {
+        sessionId: "role_lost_user_plan",
+        type: "conversation",
+        title: "prompt_submit",
+        narrative:
+          "Findings\nP1: Agent 回复仍可能被 maxItems=12 截断掉。\nP2: 前端旧信息块仍未清理。",
+      },
+    ));
+
+    const result = (await sdk.trigger("mem::session-highlights", {
+      sessionId: "role_lost_user_plan",
+      maxItems: 12,
+    })) as SessionHighlightsView;
+
+    expect(result.highlights.every((h) => h.category === "goal")).toBe(true);
+    expect(result.coverage.hasAssistantOutputs).toBe(false);
+    expect(result.stats.categoryCounts.agent_output).toBe(0);
+  });
+
+  it("keeps normal agent prose when assistant response is followed by tool or JSON noise", async () => {
+    await kv.set("mem:sessions", "mixed_agent_noise", {
+      id: "mixed_agent_noise",
+      project: "agentmemory-lab",
+      cwd: "/repo/agentmemory-lab",
+      startedAt: "2026-06-11T05:00:00.000Z",
+      status: "completed",
+      observationCount: 2,
+      firstPrompt: "请审查会话重点展示中的问题。",
+    } satisfies Session);
+    await kv.set("mem:obs:mixed_agent_noise", "agent_mixed_noise", makeRawObs(
+      "agent_mixed_noise",
+      "2026-06-11T05:01:00.000Z",
+      {
+        sessionId: "mixed_agent_noise",
+        hookType: "stop",
+        assistantResponse:
+          "我会先审查当前链路，并给出修复计划。\n{\"function_id\":\"mem::session-highlights\",\"toolInput\":{\"command\":\"npm test\"}}\nexec_command apply_patch",
+      },
+    ));
+
+    const result = (await sdk.trigger("mem::session-highlights", {
+      sessionId: "mixed_agent_noise",
+      maxItems: 10,
+    })) as SessionHighlightsView;
+
+    const agent = result.highlights.find((h) => h.category === "agent_output");
+    expect(agent?.summary).toBe("我会先审查当前链路，并给出修复计划。");
+    expect(agent?.title).toBe("我会先审查当前链路");
+    expect(agent?.summary).not.toMatch(/function_id|toolInput|exec_command|apply_patch|npm test/);
+    expect(result.coverage.hasAssistantOutputs).toBe(true);
+    expect(result.coverage.missingAssistantOutputs).toBe(false);
+  });
+
+  it("keeps natural language that mentions tool command names", async () => {
+    await kv.set("mem:sessions", "tool_name_mentions", {
+      id: "tool_name_mentions",
+      project: "agentmemory-lab",
+      cwd: "/repo/agentmemory-lab",
+      startedAt: "2026-06-11T05:10:00.000Z",
+      status: "completed",
+      observationCount: 2,
+      firstPrompt: "请说明为什么这次会话重点没有展示 Agent 回复。",
+    } satisfies Session);
+    await kv.set("mem:obs:tool_name_mentions", "agent_tool_name_mentions", makeRawObs(
+      "agent_tool_name_mentions",
+      "2026-06-11T05:11:00.000Z",
+      {
+        sessionId: "tool_name_mentions",
+        hookType: "stop",
+        assistantResponse:
+          "我会解释 exec_command 和 apply_patch 为什么只是工具名，并继续保留这句正常回复。",
+      },
+    ));
+
+    const result = (await sdk.trigger("mem::session-highlights", {
+      sessionId: "tool_name_mentions",
+      maxItems: 10,
+    })) as SessionHighlightsView;
+
+    const agent = result.highlights.find((h) => h.category === "agent_output");
+    expect(agent?.summary).toBe("我会解释 exec_command 和 apply_patch 为什么只是工具名，并继续保留这句正常回复。");
+    expect(result.coverage.hasAssistantOutputs).toBe(true);
   });
 
   it("returns a stable empty view when a session has no observations", async () => {
@@ -281,7 +532,10 @@ describe("mem::session-highlights", () => {
     expect(result.highlights.map((h) => h.sourceObservationId)).not.toContain("obs_source_read");
     expect(result.highlights.map((h) => h.sourceObservationId)).not.toContain("obs_readonly_shell");
     expect(result.highlights.map((h) => h.sourceObservationId)).not.toContain("raw_tool_pollution");
-    expect(new Set(result.highlights.map((h) => h.category))).toEqual(new Set(["goal", "agent_output"]));
+    expect(new Set(result.highlights.map((h) => h.category))).toEqual(new Set([
+      "goal",
+      "agent_output",
+    ]));
   });
 
   it("filters JSON-shaped and tool-trace conversation text before adding highlights", async () => {
