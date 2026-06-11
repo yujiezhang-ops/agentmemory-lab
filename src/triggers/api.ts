@@ -12,6 +12,7 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
+import { runtimeInfoProvider } from "../runtime/info.js";
 import { logger } from "../logger.js";
 import {
   isGraphExtractionEnabled,
@@ -240,10 +241,22 @@ export function registerApiTriggers(
   );
 
   sdk.registerFunction("api::liveness",
-    async (): Promise<Response> => ({
-      status_code: 200,
-      body: { status: "ok", service: "agentmemory", viewerPort: getBoundViewerPort(), viewerSkipped: getViewerSkipped() },
-    }),
+    async (): Promise<Response> => {
+      const runtime = await runtimeInfoProvider.getRuntimeInfo();
+      return {
+        status_code: 200,
+        body: {
+          status: "ok",
+          service: "agentmemory",
+          viewerPort: getBoundViewerPort(),
+          viewerSkipped: getViewerSkipped(),
+          runtime: {
+            workerStartedAt: runtime.workerStartedAt,
+            workerOlderThanDist: runtime.workerOlderThanDist,
+          },
+        },
+      };
+    },
   );
   sdk.registerTrigger({
     type: "http",
@@ -326,8 +339,11 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::health", 
     async (req: ApiRequest): Promise<Response> => {
-      const health = await getLatestHealth(kv);
-      const functionMetrics = metricsStore ? await metricsStore.getAll() : [];
+      const [health, functionMetrics, runtime] = await Promise.all([
+        getLatestHealth(kv),
+        metricsStore ? metricsStore.getAll() : Promise.resolve([]),
+        runtimeInfoProvider.getRuntimeInfo(),
+      ]);
       const circuitBreaker =
         provider && "circuitState" in provider ? provider.circuitState : null;
 
@@ -345,6 +361,7 @@ export function registerApiTriggers(
           circuitBreaker,
           viewerPort: getBoundViewerPort(),
           viewerSkipped: getViewerSkipped(),
+          runtime,
         },
       };
     },

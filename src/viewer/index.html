@@ -4525,6 +4525,30 @@
       html += '</div></div>';
       return html;
     }
+    function renderRuntimeRestartCard(runtime) {
+      if (runtime && !runtime.workerOlderThanDist) return '';
+      var stale = !!(runtime && runtime.workerOlderThanDist);
+      var detail = stale
+        ? 'build 后未重启 worker。当前浏览器命中的 worker 早于最新 dist，请重启本地服务。'
+        : '当前 API 没有运行态信息，可能仍是旧 worker，请重启本地服务。';
+      var meta = '';
+      if (runtime) {
+        if (runtime.workerStartedAt) meta += '<span class="badge badge-muted">started ' + esc(shortDateTime(runtime.workerStartedAt)) + '</span>';
+        if (runtime.latestDistMtime) meta += '<span class="badge badge-muted">dist ' + esc(shortDateTime(runtime.latestDistMtime)) + '</span>';
+        if (runtime.gitCommit) meta += '<span class="badge badge-muted">' + esc(runtime.gitCommit) + '</span>';
+      }
+      var html = '<div class="card" style="margin-bottom:16px;border-color:var(--accent);border-left:3px solid var(--accent);">';
+      html += '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">';
+      html += '<div><div class="card-title" style="margin-bottom:4px;color:var(--accent);">工作台需要重启</div><div style="font-size:13px;color:var(--ink-secondary);line-height:1.55;">' + esc(detail) + '</div></div>';
+      html += '<span class="badge badge-muted">' + (stale ? 'stale worker' : 'old worker') + '</span>';
+      html += '</div>';
+      html += '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">';
+      html += '<code style="font-size:12px;">npm run build</code><span style="font-size:12px;color:var(--ink-muted);">后重启</span><code style="font-size:12px;">npm run start</code><span style="font-size:12px;color:var(--ink-muted);">或</span><code style="font-size:12px;">npm run start:local-memory</code>';
+      html += '</div>';
+      if (meta) html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">' + meta + '</div>';
+      html += '</div>';
+      return html;
+    }
     function renderDashboard() {
       var el = document.getElementById('view-dashboard');
       var d = state.dashboard;
@@ -4553,6 +4577,7 @@
           '<div style="margin-top:10px;"><a class="empty-link" href="https://github.com/rohitg00/agentmemory#quick-start" target="_blank" rel="noopener" style="font-size:12px;">查看快速开始 &rarr;</a></div>' +
           '</div>';
       }
+      html += renderRuntimeRestartCard(h.runtime);
       html += '<div class="stats-grid">';
       var latestSessionTime = d.sessions.length ? shortDateTime(sessionRecordTime(d.sessions.slice().sort(function(a, b) { return (sessionRecordTime(b) || '').localeCompare(sessionRecordTime(a) || ''); })[0])) : '暂无记录';
       html += '<div class="stat-card"><div class="label">会话</div><div class="value">' + d.sessions.length + '</div><div class="sub">最近 ' + esc(latestSessionTime) + '</div></div>';

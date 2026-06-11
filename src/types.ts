@@ -14,6 +14,15 @@ export interface Session {
   agentId?: string;
 }
 
+export interface RuntimeInfo {
+  workerStartedAt: string;
+  gitCommit: string | null;
+  gitBranch: string | null;
+  gitDirty: boolean | null;
+  latestDistMtime: string | null;
+  workerOlderThanDist: boolean;
+}
+
 export interface CommitLink {
   sha: string;
   shortSha: string;

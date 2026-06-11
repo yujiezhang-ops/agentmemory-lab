@@ -25,6 +25,18 @@ function printSummary(summary) {
   console.log(`API:    ${summary.api.url} -> ${summary.api.ok ? 'ok' : 'not reachable'}`);
   if (summary.api.status) console.log(`        HTTP ${summary.api.status}`);
   if (summary.api.version) console.log(`        version ${summary.api.version}`);
+  if (summary.api.runtime) {
+    const runtime = summary.api.runtime;
+    const commit = runtime.gitCommit || 'unknown';
+    const branch = runtime.gitBranch || 'unknown';
+    const dirty = runtime.gitDirty === null || runtime.gitDirty === undefined ? 'unknown' : (runtime.gitDirty ? 'dirty' : 'clean');
+    console.log(`Worker: commit ${commit} (${branch}, ${dirty})`);
+    if (runtime.workerStartedAt) console.log(`        started ${runtime.workerStartedAt}`);
+    if (runtime.latestDistMtime) console.log(`        dist ${runtime.latestDistMtime}`);
+    if (runtime.workerOlderThanDist) console.log('        stale: workerOlderThanDist=true');
+  } else {
+    console.log('Worker: runtime metadata missing');
+  }
   console.log(`Viewer: ${summary.viewer.url} -> ${summary.viewer.ok ? 'ok' : 'not reachable'}`);
   if (summary.viewer.status) console.log(`        HTTP ${summary.viewer.status}`);
   if (summary.viewer.skipped) console.log('        viewerSkipped=true');
@@ -54,7 +66,7 @@ const viewer = await fetchStatus(`http://127.0.0.1:${viewerPort}/#dashboard`, 'v
 const demo = await fetchStatus(demoUrl, 'agentmemory-demo-input');
 
 const summary = {
-  api: { url: `${apiBase}/agentmemory/health`, ok: health.ok, status: health.status, version: body.version || '' },
+  api: { url: `${apiBase}/agentmemory/health`, ok: health.ok, status: health.status, version: body.version || '', runtime: body.runtime || null },
   viewer: { url: viewerUrl, ok: viewer.ok && !body.viewerSkipped, status: viewer.status, skipped: !!body.viewerSkipped },
   demo: { url: demoUrl, ok: demo.ok && !body.viewerSkipped, status: demo.status }
 };
@@ -62,6 +74,14 @@ printSummary(summary);
 
 if (!summary.api.ok) {
   console.log('Next: the API port responded, but not as a healthy Agent Memory Lab service. Another process may be using the API port, or the workbench may need a restart.');
+  process.exit(1);
+}
+if (!summary.api.runtime) {
+  console.log('Next: 疑似旧 worker，请重启。运行 `npm run build` 后，请重启 `npm run start` 或 `npm run start:local-memory`。');
+  process.exit(1);
+}
+if (summary.api.runtime.workerOlderThanDist) {
+  console.log('Next: build 后未重启 worker。dist 比当前 worker 启动时间更新，请重启 `npm run start` 或 `npm run start:local-memory`。');
   process.exit(1);
 }
 if (body.viewerSkipped || !summary.viewer.ok) {

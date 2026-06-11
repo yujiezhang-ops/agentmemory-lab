@@ -219,6 +219,38 @@ describe("viewer session rendering", () => {
     expect(getElement("view-dashboard").innerHTML).toContain("未命名会话");
   });
 
+  it("shows a restart hint when the dashboard health runtime is stale", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.state.dashboard = {
+      loaded: true,
+      health: {
+        status: "healthy",
+        health: {},
+        runtime: {
+          workerStartedAt: "2026-06-11T01:00:00.000Z",
+          gitCommit: "abc1234",
+          gitBranch: "feature/runtime",
+          gitDirty: false,
+          latestDistMtime: "2026-06-11T01:05:00.000Z",
+          workerOlderThanDist: true,
+        },
+      },
+      sessions: [],
+      memories: [],
+      graphStats: null,
+      recentAudit: [],
+      lessons: [],
+      crystals: [],
+      delivery: null,
+    };
+
+    expect(() => sandbox.renderDashboard()).not.toThrow();
+    const html = getElement("view-dashboard").innerHTML;
+    expect(html).toContain("工作台需要重启");
+    expect(html).toContain("build 后未重启 worker");
+    expect(html).toContain("npm run start:local-memory");
+  });
+
   it("does not throw when timeline and sessions tabs receive sessions missing ids", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     const sessions = [{ status: "active", observationCount: 1, startedAt: "2026-05-13T12:00:00Z" }];

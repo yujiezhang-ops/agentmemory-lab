@@ -299,6 +299,8 @@ npm run check:delivery
 
 `check:delivery` 会构建项目、检查浏览器插件、校验 README 截图和交付文档，并生成本地插件预览包。
 
+如果工作台已经在运行，`npm run build` 后需要重启 worker（`npm run start` 或 `npm run start:local-memory`）。`npm run check:workbench` 会检查 health runtime 元数据；发现旧 worker 或 build 后未重启时会非 0 退出并提示重启。
+
 本轮常用轻量验证：
 
 ```bash
